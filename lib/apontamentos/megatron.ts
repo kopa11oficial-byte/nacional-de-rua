@@ -48,6 +48,7 @@ function interpretarFase(linha: string): FaseEdicao | null {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toUpperCase()
+    .replace(/ª/g, "A")
     .replace(/[:\_-]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -64,7 +65,7 @@ function interpretarFase(linha: string): FaseEdicao | null {
     return "2ª FASE";
   }
 
-  if (/^(SEMI ?FINAL|MEIA ?FINAL|MEIAS ?FINAIS)$/.test(texto)) {
+  if (/^(SEMI ?FINAIS|SEMI ?FINAL|MEIA ?FINAL|MEIAS ?FINAIS)$/.test(texto)) {
     return "SEMI-FINAL";
   }
 
@@ -85,6 +86,31 @@ function separarEquipa(
     .map((nome) => nome.trim())
     .filter(Boolean)
     .map(obterNomeOficial);
+}
+
+// Duplas: um resultado por MC. Um 1-1 pode apurar um MC de cada lado.
+function lerDuplas(linha: string, contexto: ContextoProcessamento) {
+  const partes = linha.match(/^(\d+)\s*[-.)]\s*(.+?)\s+(?:VS|X)\s+(.+)$/i);
+  if (!partes) return null;
+  const lados = partes.slice(2).map((lado) => separarEquipa(lado, (s) => s));
+  if (lados.some((lado) => lado.length !== 2)) return null;
+  const nomes: string[] = [];
+  const placar: number[] = [];
+  for (const item of lados.flat()) {
+    const mc = item.match(/^(.+?)\s+([01])$/);
+    if (!mc) return null;
+    nomes.push(contexto.obterNomeOficial(mc[1].trim()));
+    placar.push(Number(mc[2]));
+  }
+  const chaves = nomes.map((nome) => contexto.normalizarNome(nome));
+  if (chaves.includes("") || new Set(chaves).size !== 4) return null;
+  const vencedores = nomes.filter((_, i) => placar[i] === 1);
+  if (vencedores.length !== 2) return null;
+  return {
+    numero: partes[1], equipa1: nomes.slice(0, 2), equipa2: nomes.slice(2),
+    vencedores, derrotados: nomes.filter((_, i) => placar[i] === 0),
+    a: placar[0] + placar[1], b: placar[2] + placar[3],
+  };
 }
 
 function interpretarCabecalhoGrupo(
@@ -265,7 +291,7 @@ function trioVenceuTresZero(grupo: GrupoMegatron): string[] | null {
   return null;
 }
 
-function obterTrioVencedorFinal(
+function obterVencedoresFinal(
   grupos: GrupoMegatron[],
 ): string[] | null {
   const gruposFinal = grupos.filter((grupo) => grupo.fase === "FINAL");
@@ -277,10 +303,7 @@ function obterTrioVencedorFinal(
   const ultimoGrupo = gruposFinal[gruposFinal.length - 1];
   const vencedores = obterVencedoresGrupo(ultimoGrupo);
 
-  if (vencedores.length !== 3) {
-    return null;
-  }
-
+  if (vencedores.length !== ultimoGrupo.equipa1.length) return null;
   return vencedores;
 }
 
@@ -385,6 +408,29 @@ export function processarMegatron(
           nomes.set(chave, nome);
         }
       });
+      continue;
+    }
+
+    const dupla = lerDuplas(linha, contexto);
+    if (dupla) {
+      grupoAtual = null;
+      const { numero, equipa1, equipa2, vencedores, derrotados, a, b } = dupla;
+      const valor = PONTOS_POR_FASE[faseAtual];
+      for (const nome of derrotados) nomes.set(normalizarNome(nome), nome);
+      for (const nome of vencedores) {
+        adicionarPontos(pontos, nomes, nome, valor, normalizarNome);
+      }
+      const batalha: BatalhaInterpretada = {
+        fase: faseAtual, equipa1, equipa2, vencedores, derrotados,
+        pontosEquipa1: a, pontosEquipa2: b, resultado: `${a}-${b}`,
+        bonusDoisZero: false,
+        pontuacoes: vencedores.map((nome) => ({
+          nome, pontos: valor, motivo: `vitória na ${faseAtual}`,
+        })),
+        detalhes: vencedores.map((nome) => `${nome}: vitória individual (+${valor})`),
+      };
+      grupos.push({ fase: faseAtual, numero, equipa1, equipa2, batalhas: [batalha] });
+      batalhas.push(batalha);
       continue;
     }
 
@@ -526,7 +572,7 @@ export function processarMegatron(
     }
   }
 
-  const trioVencedor = obterTrioVencedorFinal(grupos);
+  const vencedoresFinais = obterVencedoresFinal(grupos);
 
   const derrotadosPrimeiraFase = new Set<string>();
 
@@ -586,8 +632,8 @@ export function processarMegatron(
       ignoradas: permanenciasIgnoradas,
     },
     linhasIgnoradas,
-    vencedorEdicao: trioVencedor
-      ? trioVencedor.join(", ")
+    vencedorEdicao: vencedoresFinais
+      ? vencedoresFinais.join(", ")
       : null,
   };
 }
